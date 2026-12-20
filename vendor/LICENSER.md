@@ -1,0 +1,2 @@
+- `yolox_nano.onnx`: YOLOX, Megvii Inc. Apache License 2.0. https://github.com/Megvii-BaseDetection/YOLOX
+- `ort*`: ONNX Runtime Web, Microsoft. MIT License. https://github.com/microsoft/onnxruntime
