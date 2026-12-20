@@ -16,7 +16,7 @@ button,input{font:inherit;color:inherit}
 button{min-height:48px;border:0;border-radius:10px;padding:0 18px;font-weight:650;cursor:pointer}
 button:disabled{opacity:.55;cursor:default}
 :focus-visible{outline:3px solid #1b54c9;outline-offset:2px;box-shadow:0 0 0 2px #fff}
-#bild{position:relative;flex:0 0 46%;min-height:0;background:#000;overflow:hidden}
+#bild{position:relative;flex:0 0 40%;min-height:0;background:#000;overflow:hidden}
 video{width:100%;height:100%;object-fit:cover;display:block}
 #status{position:absolute;left:12px;top:calc(12px + env(safe-area-inset-top));max-width:calc(100% - 140px);background:var(--mork);color:#fff;border-radius:8px;padding:6px 12px;font-size:1rem}
 #skickar{position:absolute;right:12px;bottom:12px;background:var(--knapp);color:#14231f;border-radius:8px;padding:4px 10px;font-size:.9375rem;font-weight:650;visibility:hidden}
@@ -32,10 +32,14 @@ main{flex:1;min-height:0;background:var(--yta);display:flex;flex-direction:colum
 #tom{color:var(--dov)}
 #kostnad{padding:6px 16px;margin:0;font-size:.9375rem;color:var(--dov);border-top:1px solid var(--linje);font-variant-numeric:tabular-nums}
 #rad{display:flex;flex-wrap:wrap;gap:10px;padding:8px 16px calc(14px + env(safe-area-inset-bottom))}
+#vand{position:absolute;left:12px;bottom:12px;background:var(--mork);color:#fff}
+#flode,#las{flex:1 1 45%;background:transparent;border:1px solid var(--dov);padding:0 8px}
+#flode[aria-pressed=true]{background:var(--claudeyta);border:2px solid var(--claude);color:#6b220b}
+#rad label{flex:1 1 100%;margin:0;font-size:.9375rem}#rad #fokus{margin-top:2px;font-weight:400}
+#logg .viktigt{border:3px solid var(--stopp)}
 #start{flex:1 1 45%;background:var(--knapp);color:#14231f}
 #start.pa{background:var(--stopp);color:#fff}
 #claude{flex:1 1 45%;background:var(--mork);color:#fff}
-#vand{flex:1 1 100%;background:transparent;border:1px solid var(--dov)}
 dialog{border:0;border-radius:14px;padding:22px;width:min(92vw,440px);color:var(--text);background:var(--yta)}
 dialog::backdrop{background:rgba(0,0,0,.65)}
 dialog h2{margin:0 0 12px;font-size:1.375rem}
@@ -54,17 +58,21 @@ input[type=url],input[type=password],input[type=text]{width:100%;min-height:48px
   <video id="video" autoplay playsinline muted></video>
   <div id="status" role="status">Avstängd</div>
   <button id="inst" type="button">Inställn.</button>
-  <div id="skickar" aria-hidden="true">Bild skickas</div>
+  <button id="vand" type="button" disabled>Byt kamera</button>
+  <div id="skickar" aria-hidden="true">Claude tittar</div>
 </section>
 <main>
   <div id="logg" role="log" aria-label="Samtal" tabindex="0">
-    <p id="tom">Tryck på Starta, rikta kameran och fråga. Säg ”fråga Claude” när du vill ha en noggrannare analys.</p>
+    <p id="tom">Tryck på Starta och rikta kameran. Claude analyserar löpande och säger till när något är nytt. Du kan prata när du vill, till exempel ”håll koll på när kaffet är klart”.</p>
   </div>
   <p id="kostnad">Skulle kosta på betalnivå: 0,000 dollar</p>
   <div id="rad">
     <button id="start" type="button">Starta</button>
     <button id="claude" type="button" disabled>Fråga Claude</button>
-    <button id="vand" type="button" disabled>Byt kamera</button>
+    <button id="flode" type="button" aria-pressed="true">Löpande: på</button>
+    <button id="las" type="button">Läs upp: allt</button>
+    <label>Vad ska Claude hålla koll på? (valfritt)
+      <input id="fokus" type="text" maxlength="300" enterkeyhint="done" autocomplete="off" placeholder="Allt som är intressant"></label>
   </div>
 </main>
 
@@ -95,15 +103,20 @@ const WS = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelangu
 const ANDRING = 9;          // hur mycket bilden måste ändras (0-255) innan den skickas
 const MIN_MS = 1000;        // Google tar emot högst en bild per sekund
 const TYST_MS = 120000;     // stänger av efter två minuters tystnad
+const FLODE_ANDRING = 6;    // hur mycket som måste ändras innan Claude tittar igen
+const FLODE_MS = 1500;      // minsta tid mellan Claudes analyser
+const FLODE_TYST_MS = 1800000; // med löpande analys: av efter 30 minuter utan tal eller tryck
 const ROSTNIVA = 0.02;      // mikrofonnivå som räknas som tal
 // Dollar per miljon token, betalnivån för Gemini 3.8 Live
 const PRIS = { TEXT:.75, AUDIO:3, IMAGE:1, VIDEO:1, UT:12 };
 
 let pa = false, kor = 0, ws = null, redo = false, strom = null, mikCtx = null, spelCtx = null;
 let handtag = null, timer = null, las = null, riktning = 'environment', forsok = 0;
-let senastBild = 0, senastTal = 0, forra = null, talar = false;
+let senastBild = 0, senastTal = 0, senastRost = -1e9, forra = null, talar = false;
 let kallor = new Set(), nasta = 0, bubbla = null, usd = 0, sistaAnv = null;
 const avbrutna = new Set();
+let fPa = true, fUpptagen = false, fSenast = 0, fGra = null, fForra = null, fTick = null, fFel = 0, fVanta = 0, fLogg = [], fTvinga = false;
+let flodeTimer = null, uppe = null, vantarLas = null, talarUpp = false, talVakt = 0, osagt = [];
 
 /* ---------- små hjälpare ---------- */
 const hamta = k => { try { return localStorage.getItem(k) || ''; } catch { return ''; } };
@@ -163,8 +176,7 @@ function kanskeBild(tvinga) {
   const data = fanga(768, .7); if (!data) return;
   forra = a.g; senastBild = nu;
   skicka({ realtimeInput: { video: { data, mimeType: 'image/jpeg' } } });
-  $('skickar').classList.add('pa'); setTimeout(() => $('skickar').classList.remove('pa'), 500);
-}
+  }
 const videoKrav = () => ({ facingMode: { ideal: riktning }, width: { ideal: 1920 }, height: { ideal: 1080 } });
 async function bytKamera() {
   if (!strom) return;
@@ -181,6 +193,68 @@ async function bytKamera() {
   finally { $('vand').disabled = !pa; }
 }
 
+/* ---------- löpande analys ---------- */
+const skillnad = (a, b) => { let s = 0; for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]); return s / a.length; };
+async function flodeTick() {
+  if (!pa || !fPa || !strom || !$('video').videoWidth) { fTick = null; return; }
+  const nu = performance.now(), g = andring().g, ror = fTick ? skillnad(g, fTick) : 0;
+  fTick = g; lasUpp();
+  if (fUpptagen || nu < fVanta || nu - fSenast < FLODE_MS) return;
+  if (talarUpp && lage === 'allt') return;                       // säg klart innan nästa
+  if (!fTvinga && fGra && skillnad(g, fGra) < FLODE_ANDRING) return; // inget har hänt
+  if (ror > 14 && nu - fSenast < 5000) return;                   // vänta tills bilden är stilla
+  const mini = fanga(512, .6), bild = fanga(1024, .75); if (!bild) return;
+  const min = kor, fokus = $('fokus').value.trim();
+  fUpptagen = true; fTvinga = false; fSenast = nu; $('skickar').classList.add('pa');
+  try {
+    const r = await server({ typ: 'flode', bild, forra: fForra || undefined, fokus, logg: fLogg.slice(-10) });
+    if (min !== kor) return;
+    kostar(r.usd || 0); fFel = 0; fGra = g; fForra = mini;
+    if (!fPa || fokus !== $('fokus').value.trim()) return;       // fokus byttes under tiden
+    if (r.nytt) {
+      const tid = new Date().toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' });
+      bubbla = null; rad((r.viktigt ? 'Viktigt' : 'Claude ser') + ' ' + tid, r.svar, r.viktigt ? 'claude viktigt' : 'claude');
+      fLogg.push(r.svar); if (fLogg.length > 40) fLogg.shift();
+      osagt.push(r.svar); if (osagt.length > 8) osagt.shift();
+      if (lage === 'allt' || (lage === 'viktigt' && r.viktigt)) { vantarLas = { text: r.svar, nar: performance.now(), viktigt: r.viktigt }; lasUpp(); }
+      berattaForGemini();
+    }
+  } catch (e) {
+    if (min !== kor) return;
+    fVanta = performance.now() + 4000 * ++fFel;
+    if (fFel >= 4) { sattFlode(false); fel('Löpande analys stoppades. ' + e.message); }
+  } finally { if (min === kor) { fUpptagen = false; $('skickar').classList.remove('pa'); } }
+}
+function berattaForGemini() { // så att du kan ställa följdfrågor med rösten
+  if (!osagt.length || !redo || kallor.size || performance.now() - senastRost < 2500) return;
+  skicka({ clientContent: { turns: [{ role: 'user', parts: [{ text: osagt.map(t => '[Claude ser] ' + t).join('\n') }] }], turnComplete: false } });
+  osagt = [];
+}
+function sattFlode(p) {
+  fPa = p; $('flode').setAttribute('aria-pressed', p); $('flode').textContent = 'Löpande: ' + (p ? 'på' : 'av');
+  if (p) { fFel = 0; fVanta = 0; fTvinga = true; } else tystUpp();
+}
+function sattFokus(t) { $('fokus').value = t; fLogg = []; fForra = null; fTvinga = true; }
+
+/* ---------- uppläsning (mobilens egen röst, gratis) ---------- */
+let lage = 'allt', rost = null;
+const roster = () => { rost = speechSynthesis.getVoices().find(v => /^sv/i.test(v.lang)) || null; };
+if ('speechSynthesis' in window) { roster(); speechSynthesis.onvoiceschanged = roster; }
+function lasUpp() {
+  if (!vantarLas || !('speechSynthesis' in window)) return;
+  const nu = performance.now();
+  if (nu - vantarLas.nar > 7000) { vantarLas = null; return; }   // för gammalt
+  if (kallor.size || nu - senastRost < 1200) return;             // avbryt inte samtalet
+  if (talarUpp) { if (!vantarLas.viktigt) return; speechSynthesis.cancel(); }
+  const u = new SpeechSynthesisUtterance(vantarLas.text); vantarLas = null;
+  u.lang = 'sv-SE'; if (rost) u.voice = rost; u.rate = 1.1;
+  const klar = () => { if (uppe === u) { talarUpp = false; uppe = null; clearTimeout(talVakt); } };
+  u.onend = u.onerror = klar; uppe = u; talarUpp = true;
+  clearTimeout(talVakt); talVakt = setTimeout(klar, 3000 + u.text.length * 110);
+  speechSynthesis.speak(u);
+}
+function tystUpp() { vantarLas = uppe = null; talarUpp = false; clearTimeout(talVakt); window.speechSynthesis?.cancel(); }
+
 /* ---------- ljud ---------- */
 const WORKLET = `registerProcessor('mik',class extends AudioWorkletProcessor{constructor(){super();this.b=new Int16Array(1600);this.n=0;this.e=0}
 process(i){const c=i[0][0];if(c)for(const x of c){const s=Math.max(-1,Math.min(1,x));this.b[this.n++]=s*32767;this.e+=s*s;if(this.n===1600){this.port.postMessage({pcm:this.b.slice().buffer,niva:Math.sqrt(this.e/1600)});this.n=0;this.e=0}}return true}})`;
@@ -192,14 +266,16 @@ async function startaMik() {
   mikCtx.createMediaStreamSource(new MediaStream(strom.getAudioTracks())).connect(n);
   n.port.onmessage = e => {
     if (!redo) return;
-    const t = e.data.niva > ROSTNIVA;
-    if (t) { senastTal = performance.now(); if (!talar) kanskeBild(true); } // färsk bild när du börjar prata
+    if (talarUpp) e.data.pcm = new ArrayBuffer(e.data.pcm.byteLength); // Gemini ska inte höra uppläsningen
+    const t = !talarUpp && e.data.niva > ROSTNIVA;
+    if (t) { senastTal = senastRost = performance.now(); if (!talar) kanskeBild(true); } // färsk bild när du börjar prata
     talar = t;
     skicka({ realtimeInput: { audio: { data: b64(e.data.pcm), mimeType: 'audio/pcm;rate=16000' } } });
   };
   await mikCtx.resume();
 }
 function spela(data) {
+  if (talarUpp) tystUpp();
   const bin = atob(data), n = bin.length >> 1, buf = spelCtx.createBuffer(1, n, 24000), c = buf.getChannelData(0);
   for (let i = 0; i < n; i++) { let v = bin.charCodeAt(i*2) | bin.charCodeAt(i*2+1) << 8; if (v > 32767) v -= 65536; c[i] = v / 32768; }
   const s = spelCtx.createBufferSource(); s.buffer = buf; s.connect(spelCtx.destination);
@@ -213,12 +289,17 @@ function tysta() { kallor.forEach(s => { try { s.stop(); } catch {} }); kallor.c
 async function claude(fraga, noggrann) {
   const bild = fanga(1568, .85);
   if (!bild) throw new Error('Kameran har ingen bild än.');
-  const r = await server({ typ: 'claude', fraga, noggrann, bild });
+  const r = await server({ typ: 'claude', fraga, noggrann, bild, logg: fLogg.slice(-20) });
   kostar(r.usd || 0); bubbla = null;
   rad(r.modell.includes('sonnet') ? 'Claude Sonnet' : 'Claude Haiku', r.svar, 'claude');
   return r.svar;
 }
 async function verktyg(f, min) {
+  if (f.name === 'satt_fokus') {
+    const t = String(f.args?.fokus || '').slice(0, 300);
+    sattFokus(t); sattFlode(true); bubbla = null; rad('Nytt fokus', t || 'Allt');
+    return skicka({ toolResponse: { functionResponses: [{ id: f.id, name: f.name, response: { resultat: 'Claude håller koll.' }, scheduling: 'WHEN_IDLE' }] } });
+  }
   let response, vantar = rad('Claude', 'Analyserar…', 'claude'); bubbla = null;
   try {
     if (f.name !== 'fraga_claude') throw new Error('Okänt verktyg.');
@@ -273,11 +354,15 @@ async function anslut(min) {
     ateranslut(min, e.reason);
   };
 }
+function geminiFel(t) { // Claude fortsätter titta även om rösten faller bort
+  if (!fPa) { stoppa('Frånkopplad'); return fel(t); }
+  ws = null; redo = false; status('Claude ser, rösten är av'); fel('Samtalet är av. ' + t);
+}
 function ateranslut(min, orsak) {
   if (min !== kor) return;
-  if (++forsok > 4) { stoppa('Frånkopplad'); fel('Tappade anslutningen till Gemini. ' + (orsak || 'Kontrollera nätet och din gräns i Google AI Studio.')); return; }
+  if (++forsok > 4) return geminiFel('Tappade anslutningen till Gemini. ' + (orsak || 'Kontrollera nätet och din gräns i Google AI Studio.'));
   status('Ansluter igen…');
-  setTimeout(() => { if (min === kor) anslut(min).catch(e => { stoppa('Frånkopplad'); fel(e.message); }); }, forsok === 1 ? 0 : 1000 * 2 ** (forsok - 2));
+  setTimeout(() => { if (min === kor) anslut(min).catch(e => { if (min === kor) geminiFel(e.message); }); }, forsok === 1 ? 0 : 1000 * 2 ** (forsok - 2));
 }
 
 /* ---------- start och stopp ---------- */
@@ -286,6 +371,8 @@ async function starta() {
   if (!minne.url || !minne.kod) return oppnaInst();
   if (!navigator.mediaDevices?.getUserMedia) return fel('Kameran kräver att sidan öppnas via https.');
   const min = ++kor; pa = true; handtag = null; forsok = 0; bubbla = null;
+  fLogg = []; osagt = []; fGra = fForra = fTick = null; fSenast = fFel = fVanta = 0; fUpptagen = false; fTvinga = true;
+  window.speechSynthesis?.speak(new SpeechSynthesisUtterance('')); // låser upp uppläsning i Chrome
   $('start').textContent = 'Stoppa'; $('start').classList.add('pa'); status('Startar kameran…');
   try {
     spelCtx = new AudioContext({ sampleRate: 24000 }); spelCtx.resume();
@@ -296,10 +383,11 @@ async function starta() {
     if (min !== kor) return;
     senastTal = performance.now();
     timer = setInterval(() => {
-      kanskeBild(false);
-      if (redo && performance.now() - senastTal > TYST_MS) { stoppa('Avstängd efter tystnad'); }
+      kanskeBild(false); berattaForGemini();
+      if (performance.now() - senastTal > (fPa ? FLODE_TYST_MS : TYST_MS)) { stoppa('Avstängd efter tystnad'); }
     }, 500);
-    await anslut(min);
+    flodeTimer = setInterval(flodeTick, 300);
+    await anslut(min).catch(e => { if (min === kor) geminiFel(e.message); });
   } catch (e) {
     if (min !== kor) return;
     stoppa('Avstängd');
@@ -308,7 +396,7 @@ async function starta() {
   }
 }
 function stoppa(t) {
-  kor++; pa = redo = false; clearInterval(timer); tysta(); bokfor();
+  kor++; pa = redo = false; clearInterval(timer); clearInterval(flodeTimer); tystUpp(); fUpptagen = false; $('skickar').classList.remove('pa'); tysta(); bokfor();
   const w = ws; ws = null; w?.close();
   strom?.getTracks().forEach(x => x.stop()); strom = null; $('video').srcObject = null;
   mikCtx?.close(); spelCtx?.close(); mikCtx = spelCtx = null;
@@ -321,6 +409,11 @@ document.addEventListener('visibilitychange', () => { if (document.hidden && pa 
 /* ---------- knappar ---------- */
 $('start').onclick = () => pa ? stoppa() : starta();
 $('vand').onclick = bytKamera;
+$('flode').onclick = () => sattFlode(!fPa);
+$('las').onclick = () => { lage = { allt: 'viktigt', viktigt: 'av', av: 'allt' }[lage]; $('las').textContent = 'Läs upp: ' + (lage === 'viktigt' ? 'bara viktigt' : lage); if (lage === 'av') tystUpp(); };
+$('fokus').onchange = () => sattFokus($('fokus').value.trim());
+$('fokus').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
+document.addEventListener('pointerdown', () => { senastTal = Math.max(senastTal, performance.now()); });
 function oppnaInst() { $('url').value = minne.url; $('kod').value = minne.kod; $('dInst').showModal(); }
 $('inst').onclick = oppnaInst; $('avbrytInst').onclick = () => $('dInst').close();
 $('fInst').onsubmit = e => { e.preventDefault(); minne = { url: $('url').value.trim(), kod: $('kod').value.trim() }; spara('lk_url', minne.url); spara('lk_kod', minne.kod); $('dInst').close(); };
